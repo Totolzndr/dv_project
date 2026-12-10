@@ -1,142 +1,93 @@
-import streamlit as st
+import pandas as pd
 import plotly.express as px
+import streamlit as st
 
 from utils.data_loader import load_project_data
 
 
-st.set_page_config(
-    page_title="Vaccination and Outcomes",
-    page_icon="💉",
-    layout="wide"
-)
-
 data = load_project_data()
-q3 = data["q3"]
+scope = st.session_state.scope
+highlighted = st.session_state.highlighted
+colors = st.session_state.colors
+
+monthly = data["monthly"]
+
+INDICATORS = {
+    "stringency": "Stringency Index",
+    "fully_vaccinated": "Fully vaccinated population (%)",
+    "cases_per_100k": "New cases per 100k",
+    "deaths_per_100k": "New deaths per 100k",
+}
 
 
-st.title("3. Vaccination, Restrictions and COVID-19 Outcomes")
+st.title("3. Vaccination, Restrictions and Outcomes")
 
 st.markdown("""
-This page explores how government restrictions, vaccination coverage
-and epidemiological outcomes evolved together across European countries
-between 2020 and 2022.
-
-The charts show monthly European median values.
+How did restrictions, cases and deaths change as vaccination coverage increased?
+The black line is the monthly median of the selected countries.
 """)
 
-st.divider()
-
-
-# --------------------------------------------------
-# 1. Stringency Index
-# --------------------------------------------------
-
-st.header("Government restrictions")
-
-fig1 = px.line(
-    q3,
-    x="month",
-    y="StringencyIndex_Average",
-    labels={
-        "month": "Month",
-        "StringencyIndex_Average": "Stringency Index"
-    },
-    title="Evolution of government restrictions"
+median = (
+    monthly[monthly["code"].isin(scope)]
+    .groupby("month", as_index=False)[list(INDICATORS)]
+    .median()
 )
 
-st.plotly_chart(fig1, use_container_width=True)
+if median["stringency"].isna().all():
+    st.warning("No restriction data for the selected countries.")
+    st.stop()
 
-
-# --------------------------------------------------
-# 2. Vaccination
-# --------------------------------------------------
-
-st.header("Vaccination coverage")
-
-fig2 = px.line(
-    q3,
-    x="month",
-    y="people_fully_vaccinated_per_hundred",
-    labels={
-        "month": "Month",
-        "people_fully_vaccinated_per_hundred":
-            "Fully vaccinated population (%)"
-    },
-    title="Evolution of full vaccination coverage"
+col1, col2 = st.columns(2)
+col1.metric(
+    f"Highest stringency ({median.loc[median['stringency'].idxmax(), 'month']:%b %Y})",
+    f"{median['stringency'].max():.0f} / 100",
+    border=True
 )
-
-st.plotly_chart(fig2, use_container_width=True)
-
-
-# --------------------------------------------------
-# 3. COVID-19 cases
-# --------------------------------------------------
-
-st.header("COVID-19 cases")
-
-fig3 = px.line(
-    q3,
-    x="month",
-    y="new_cases_smoothed_per_million",
-    labels={
-        "month": "Month",
-        "new_cases_smoothed_per_million":
-            "New cases per million"
-    },
-    title="Evolution of new COVID-19 cases"
+col2.metric(
+    "Fully vaccinated by Dec 2022",
+    f"{median['fully_vaccinated'].iloc[-1]:.0f}%",
+    border=True
 )
-
-st.plotly_chart(fig3, use_container_width=True)
-
-
-# --------------------------------------------------
-# 4. COVID-19 deaths
-# --------------------------------------------------
-
-st.header("COVID-19 deaths")
-
-fig4 = px.line(
-    q3,
-    x="month",
-    y="new_deaths_smoothed_per_million",
-    labels={
-        "month": "Month",
-        "new_deaths_smoothed_per_million":
-            "New deaths per million"
-    },
-    title="Evolution of new COVID-19 deaths"
-)
-
-st.plotly_chart(fig4, use_container_width=True)
-
 
 st.divider()
 
 
-# --------------------------------------------------
-# 5. Monthly data
-# --------------------------------------------------
+# One chart per indicator
 
-st.header("Monthly European indicators")
+chart_data = pd.concat([
+    median.assign(country="Median"),
+    monthly[monthly["code"].isin(highlighted)],
+])
 
-display_data = q3.rename(columns={
-    "month": "Month",
-    "StringencyIndex_Average": "Stringency Index",
-    "people_fully_vaccinated_per_hundred":
-        "Fully vaccinated population (%)",
-    "new_cases_smoothed_per_million": "New cases per million",
-    "new_deaths_smoothed_per_million": "New deaths per million"
-})
+columns = st.columns(2)
 
-st.dataframe(
-    display_data,
-    use_container_width=True,
-    hide_index=True
-)
+for i, (column, title) in enumerate(INDICATORS.items()):
+    fig = px.line(
+        chart_data,
+        x="month",
+        y=column,
+        color="country",
+        color_discrete_map=colors,
+        title=title,
+        labels={"month": "Month", column: title, "country": "Country"}
+    )
+    fig.update_traces(line_width=3, selector={"name": "Median"})
+    fig.update_layout(legend={"orientation": "h", "y": 1.12, "title": ""})
+    columns[i % 2].plotly_chart(fig, width="stretch")
 
+st.divider()
+
+
+# Monthly data
+
+st.header("Monthly median of the selected countries")
+
+table = median.rename(columns={"month": "Month", **INDICATORS})
+table["Month"] = table["Month"].dt.strftime("%Y-%m")
+
+st.dataframe(table.round(2), width="stretch", hide_index=True)
 
 st.caption("""
 Source: Our World in Data and Oxford COVID-19 Government Response Tracker.
-Values represent monthly medians across European countries.
 These trends show associations, not causal relationships.
 """)

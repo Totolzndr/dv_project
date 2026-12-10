@@ -1,128 +1,90 @@
-import streamlit as st
 import plotly.express as px
-from scipy.stats import spearmanr
+import streamlit as st
 
 from utils.data_loader import load_project_data
 
 
-st.set_page_config(
-    page_title="Intervention and Mortality",
-    page_icon="📉",
-    layout="wide"
-)
-
 data = load_project_data()
-q2 = data["q2"]
+scope = st.session_state.scope
+highlighted = st.session_state.highlighted
+
+q2 = data["q2"][data["q2"]["code"].isin(scope)].copy()
 
 
 st.title("2. Intervention Timing and Excess Mortality")
 
 st.markdown("""
-This page investigates whether countries that introduced major
-stay-at-home interventions at lower COVID-19 case levels were
-associated with lower cumulative excess mortality.
-
-For each country, we compare:
-- New cases per million inhabitants on Day 0.
-- Cumulative excess mortality per million inhabitants
-  by 30 June 2020.
+Were countries that introduced a stay-at-home requirement at lower case levels
+associated with lower excess mortality? Each dot is a country with a Day 0;
+excess mortality is measured up to 30 June 2020.
 """)
 
-st.divider()
+if len(q2) < 2:
+    st.warning("Select at least two countries with a stay-at-home order before July 2020.")
+    st.stop()
 
+lower = q2["cases_on_day0"] <= q2["cases_on_day0"].median()
 
-# --------------------------------------------------
-# 1. Key indicators
-# --------------------------------------------------
-
-col1, col2 = st.columns(2)
-
-with col1:
-    st.metric(
-        "Countries included",
-        q2["CountryCode"].nunique()
-    )
-
-with col2:
-    correlation, p_value = spearmanr(
-        q2["new_cases_smoothed_per_million"],
-        q2["excess_mortality_cumulative_per_million"]
-    )
-
-    st.metric(
-        "Spearman correlation",
-        f"{correlation:.2f}"
-    )
-
+col1, col2, col3 = st.columns(3)
+col1.metric("Countries included", len(q2), border=True)
+col2.metric(
+    "Median excess deaths per million, lower case level on Day 0",
+    f"{q2.loc[lower, 'excess_mortality'].median():,.0f}",
+    border=True
+)
+col3.metric(
+    "Median excess deaths per million, higher case level on Day 0",
+    f"{q2.loc[~lower, 'excess_mortality'].median():,.0f}",
+    border=True
+)
 
 st.divider()
 
 
-# --------------------------------------------------
-# 2. Scatter plot
-# --------------------------------------------------
+# Scatter plot
 
-st.header("Intervention timing and excess mortality")
+st.header("Cases on Day 0 vs excess mortality")
+
+q2["label"] = q2["country"].where(q2["code"].isin(highlighted), "")
 
 fig = px.scatter(
     q2,
-    x="new_cases_smoothed_per_million",
-    y="excess_mortality_cumulative_per_million",
-    hover_name="CountryName",
+    x="cases_on_day0",
+    y="excess_mortality",
+    text="label",
+    hover_name="country",
+    log_x=True,
     labels={
-        "new_cases_smoothed_per_million":
-            "New cases per million on Day 0",
-        "excess_mortality_cumulative_per_million":
-            "Cumulative excess mortality per million",
-    },
-    title="COVID-19 cases at intervention vs excess mortality",
-    trendline="ols"
+        "cases_on_day0": "New cases per 100k on Day 0 (log scale)",
+        "excess_mortality": "Cumulative excess deaths per million (30 June 2020)"
+    }
 )
+fig.update_traces(marker_size=11, textposition="top center")
 
-fig.update_layout(
-    xaxis_title="New cases per million inhabitants on Day 0",
-    yaxis_title="Cumulative excess mortality per million inhabitants"
-)
-
-st.plotly_chart(fig, use_container_width=True)
-
+st.plotly_chart(fig, width="stretch")
 
 st.divider()
 
 
-# --------------------------------------------------
-# 3. Country data
-# --------------------------------------------------
+# Country data
 
 st.header("Country-level data")
 
-display_data = q2[
-    [
-        "CountryName",
-        "day0",
-        "new_cases_smoothed_per_million",
-        "excess_mortality_cumulative_per_million"
-    ]
-].copy()
-
-display_data["day0"] = display_data["day0"].dt.strftime("%Y-%m-%d")
-
-display_data = display_data.rename(columns={
-    "CountryName": "Country",
-    "day0": "Intervention date",
-    "new_cases_smoothed_per_million": "New cases per million",
-    "excess_mortality_cumulative_per_million":
-        "Cumulative excess mortality per million"
+table = q2[["country", "day0", "cases_on_day0", "excess_mortality"]].rename(columns={
+    "country": "Country",
+    "day0": "Day 0",
+    "cases_on_day0": "New cases per 100k on Day 0",
+    "excess_mortality": "Excess deaths per million"
 })
+table["Day 0"] = table["Day 0"].dt.strftime("%Y-%m-%d")
 
 st.dataframe(
-    display_data,
-    use_container_width=True,
+    table.sort_values("Excess deaths per million", ascending=False).round(1),
+    width="stretch",
     hide_index=True
 )
 
-
 st.caption("""
 Source: Our World in Data and Oxford COVID-19 Government Response Tracker.
-Correlation does not imply causation.
+Association does not imply causation.
 """)

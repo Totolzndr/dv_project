@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pandas as pd
 import streamlit as st
 
@@ -11,241 +13,136 @@ OXCGRT_URL = (
     "main/data/OxCGRT_compact_national_v1.csv"
 )
 
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
-@st.cache_data
-def load_project_data():
+OWID_COLUMNS = [
+    "country", "code", "continent", "date", "population",
+    "excess_mortality_cumulative_per_million", "people_fully_vaccinated_per_hundred",
+]
 
-    # --------------------------------------------------
-    # 1. Load datasets
-    # --------------------------------------------------
+OXCGRT_COLUMNS = [
+    "CountryName", "CountryCode", "Date", "C6M_Stay at home requirements", "C6M_Flag",
+    "StringencyIndex_Average", "ConfirmedCases", "ConfirmedDeaths",
+]
 
-    owid = pd.read_csv(OWID_URL)
-    oxford = pd.read_csv(OXCGRT_URL)
 
+@st.cache_data(show_spinner="Loading data...")
+def load_raw_data():
+    owid_file = DATA_DIR / "owid_europe.parquet"
+    oxford_file = DATA_DIR / "oxcgrt_europe.parquet"
+
+    if owid_file.exists() and oxford_file.exists():
+        return pd.read_parquet(owid_file), pd.read_parquet(oxford_file)
+
+    owid = pd.read_csv(OWID_URL, usecols=OWID_COLUMNS)
     owid["date"] = pd.to_datetime(owid["date"])
-    oxford["Date"] = pd.to_datetime(
-        oxford["Date"].astype(str),
-        format="%Y%m%d"
-    )
-
-    # --------------------------------------------------
-    # 2. Keep European countries
-    # --------------------------------------------------
-
     owid = owid[
         (owid["continent"] == "Europe")
         & (owid["date"] >= "2020-01-01")
         & (owid["date"] <= "2022-12-31")
-    ].copy()
-
-    oxford = oxford[
-        (oxford["Date"] >= "2020-01-01")
-        & (oxford["Date"] <= "2022-12-31")
-    ].copy()
-
-    # --------------------------------------------------
-    # 3. Question 1:
-    # First major stay-at-home intervention
-    # --------------------------------------------------
-
-    interventions = oxford[
-        (oxford["C6M_Stay at home requirements"] >= 2)
-        & (oxford["C6M_Flag"] == 1)
-    ].copy()
-
-    interventions = interventions.sort_values("Date")
-
-    day0 = (
-        interventions
-        .groupby("CountryCode")
-        .first()
-        .reset_index()
-    )
-
-    day0 = day0[
-        day0["Date"] < "2020-07-01"
-    ].copy()
-
-    day0 = day0[
-        ["CountryCode", "CountryName", "Date"]
-    ].rename(columns={"Date": "day0"})
-
-    mortality_columns = [
-        "excess_mortality",
-        "excess_mortality_cumulative",
-        "excess_mortality_cumulative_per_million",
-        "excess_mortality_cumulative_absolute"
     ]
 
-    for column in mortality_columns:
-        if column in owid.columns:
-            values = (
-                owid[
-                    (owid["code"].isin(day0["CountryCode"]))
-                    & (owid["date"] <= "2020-06-30")
-                ]
-                .sort_values("date")
-                .groupby("code")[column]
-                .last()
-            )
+    oxford = pd.read_csv(OXCGRT_URL, usecols=OXCGRT_COLUMNS)
+    oxford["Date"] = pd.to_datetime(oxford["Date"].astype(str), format="%Y%m%d")
+    oxford["CountryCode"] = oxford["CountryCode"].replace({"RKS": "OWID_KOS"})
+    oxford = oxford[
+        oxford["CountryCode"].isin(owid["code"])
+        & (oxford["Date"] >= "2020-01-01")
+        & (oxford["Date"] <= "2022-12-31")
+    ]
 
-            print(
-                column,
-                "->",
-                values.notna().sum(),
-                "countries with data"
-            )
+    DATA_DIR.mkdir(exist_ok=True)
+    owid.to_parquet(owid_file, index=False)
+    oxford.to_parquet(oxford_file, index=False)
+    return owid, oxford
 
-    # Match intervention dates with OWID data
-    q1 = owid.merge(
-        day0,
-        left_on="code",
-        right_on="CountryCode",
-        how="inner"
-    )
 
-    q1["days_from_intervention"] = (
-        q1["date"] - q1["day0"]
-    ).dt.days
+@st.cache_data(show_spinner="Preparing data...")
+def load_project_data():
+    owid, oxford = load_raw_data()
 
-    q1 = q1[
-        (q1["days_from_intervention"] >= -30)
-        & (q1["days_from_intervention"] <= 60)
-    ].copy()
-
-    # --------------------------------------------------
-    # 4. Question 2:
-    # Intervention timing and excess mortality
-    # --------------------------------------------------
-
-    cases_day0 = owid.merge(
-        day0,
-        left_on="code",
-        right_on="CountryCode",
-        how="inner"
-    )
-
-    cases_day0 = cases_day0[
-        cases_day0["date"] == cases_day0["day0"]
-    ].copy()
-
-    cases_day0 = cases_day0[
-        cases_day0["date"] == cases_day0["day0"]
-    ].copy()
-
-    mortality = owid[
-        owid["date"] <= "2020-06-30"
-    ].copy()
-
-    mortality = mortality.dropna(
-        subset=["excess_mortality_cumulative_per_million"]
-    )
-
-    mortality = mortality.sort_values("date")
-
-    mortality = (
-        mortality
+    # European countries with at least 200,000 inhabitants
+    countries = (
+        owid[owid["population"] >= 200_000]
         .groupby("code", as_index=False)
+        .agg(country=("country", "first"), population=("population", "max"))
+        .sort_values("country")
+    )
+
+    # Daily policies, cases and deaths (7-day average per 100k)
+    daily = oxford.rename(columns={
+        "CountryCode": "code",
+        "Date": "date",
+        "C6M_Stay at home requirements": "stay_home",
+        "C6M_Flag": "stay_home_national",
+        "StringencyIndex_Average": "stringency",
+    })
+    daily = daily.merge(countries, on="code").sort_values(["code", "date"])
+
+    for name, column in [("cases", "ConfirmedCases"), ("deaths", "ConfirmedDeaths")]:
+        new = daily.groupby("code")[column].diff().clip(lower=0)
+        weekly_mean = new.groupby(daily["code"]).transform(lambda s: s.rolling(7, 1).mean())
+        daily[f"{name}_per_100k"] = weekly_mean / daily["population"] * 100_000
+
+    # Question 1: first stay-at-home requirement before July 2020 (Day 0)
+    orders = daily[(daily["stay_home"] >= 2) & (daily["date"] < "2020-07-01")]
+    columns = ["code", "country", "date", "cases_per_100k"]
+
+    national = orders[orders["stay_home_national"] == 1].drop_duplicates("code")
+    regional = orders[~orders["code"].isin(national["code"])].drop_duplicates("code")
+
+    day0 = pd.concat([
+        national[columns].assign(order="national"),
+        regional[columns].assign(order="regional only"),
+    ]).rename(columns={"date": "day0", "cases_per_100k": "cases_on_day0"})
+
+    q1 = daily.merge(day0[["code", "day0", "order"]], on="code")
+    q1["days_from_day0"] = (q1["date"] - q1["day0"]).dt.days
+    q1 = q1[q1["days_from_day0"].between(-30, 90)]
+
+    # Question 2: excess mortality up to 30 June 2020
+    excess = (
+        owid[owid["date"] <= "2020-06-30"]
+        .dropna(subset=["excess_mortality_cumulative_per_million"])
+        .sort_values("date")
+        .groupby("code")["excess_mortality_cumulative_per_million"]
+        .last()
+        .rename("excess_mortality")
+    )
+    q2 = day0[day0["order"] == "national"].merge(excess, left_on="code", right_index=True)
+
+    # Question 3 and map: monthly values per country
+    daily["month"] = daily["date"].dt.to_period("M").dt.to_timestamp()
+    owid = owid.assign(month=owid["date"].dt.to_period("M").dt.to_timestamp())
+
+    monthly = (
+        daily.groupby(["code", "month"], as_index=False)
         .agg(
-            mortality_date=("date", "last"),
-            excess_mortality_cumulative_per_million=(
-                "excess_mortality_cumulative_per_million",
-                "last"
-            )
+            stringency=("stringency", "mean"),
+            cases_per_100k=("cases_per_100k", "mean"),
+            deaths_per_100k=("deaths_per_100k", "mean"),
         )
+        .merge(
+            owid.groupby(["code", "month"], as_index=False).agg(
+                fully_vaccinated=("people_fully_vaccinated_per_hundred", "max"),
+                excess_mortality=("excess_mortality_cumulative_per_million", "last"),
+            ),
+            on=["code", "month"],
+            how="outer",
+        )
+        .merge(countries[["code", "country"]], on="code")
+        .sort_values(["code", "month"])
     )
 
-    q2 = cases_day0.merge(
-        mortality[
-            [
-                "code",
-                "mortality_date",
-                "excess_mortality_cumulative_per_million"
-            ]
-        ],
-        on="code",
-        how="inner",
-        suffixes=("", "_mortality")
-    )
-
-    q2 = q2[
-        [
-            "CountryName",
-            "CountryCode",
-            "day0",
-            "new_cases_smoothed_per_million",
-            "mortality_date",
-            "excess_mortality_cumulative_per_million_mortality"
-        ]
-    ].rename(
-        columns={
-            "excess_mortality_cumulative_per_million_mortality":
-            "excess_mortality_cumulative_per_million"
-        }
-    ).dropna()
-
-    # --------------------------------------------------
-    # 5. Question 3:
-    # Vaccination, restrictions and outcomes
-    # --------------------------------------------------
-
-    owid["month"] = owid["date"].dt.to_period("M")
-
-    oxford["month"] = oxford["Date"].dt.to_period("M")
-
-    monthly_owid = (
-        owid
-        .groupby(["code", "month"])
-        .agg({
-            "people_fully_vaccinated_per_hundred": "mean",
-            "new_cases_smoothed_per_million": "mean",
-            "new_deaths_smoothed_per_million": "mean"
-        })
-        .reset_index()
-    )
-
-    monthly_oxford = (
-        oxford
-        .groupby(["CountryCode", "month"])
-        .agg({
-            "StringencyIndex_Average": "mean"
-        })
-        .reset_index()
-    )
-
-    monthly_oxford = monthly_oxford.rename(
-        columns={"CountryCode": "code"}
-    )
-
-    monthly = monthly_owid.merge(
-        monthly_oxford,
-        on=["code", "month"],
-        how="inner"
-    )
-
-    q3 = (
-        monthly
-        .groupby("month")
-        .agg({
-            "StringencyIndex_Average": "median",
-            "people_fully_vaccinated_per_hundred": "median",
-            "new_cases_smoothed_per_million": "median",
-            "new_deaths_smoothed_per_million": "median"
-        })
-        .reset_index()
-    )
-
-    q3["month"] = q3["month"].astype(str)
-
-    # --------------------------------------------------
-    # 6. Return all prepared datasets
-    # --------------------------------------------------
+    # Cumulative values: carry the last report forward; no vaccines before 2021
+    cumulative = ["fully_vaccinated", "excess_mortality"]
+    monthly[cumulative] = monthly.groupby("code")[cumulative].ffill()
+    monthly.loc[monthly["month"] < "2021-01-01", "fully_vaccinated"] = 0
 
     return {
-        "owid": owid,
-        "oxford": oxford,
+        "countries": countries,
         "day0": day0,
         "q1": q1,
         "q2": q2,
-        "q3": q3
+        "monthly": monthly,
     }

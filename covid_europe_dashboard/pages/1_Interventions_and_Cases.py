@@ -1,138 +1,103 @@
-import streamlit as st
+import pandas as pd
 import plotly.express as px
+import streamlit as st
 
 from utils.data_loader import load_project_data
 
 
-st.set_page_config(
-    page_title="Interventions and Cases",
-    page_icon="📊",
-    layout="wide"
-)
-
 data = load_project_data()
+scope = st.session_state.scope
+highlighted = st.session_state.highlighted
+colors = st.session_state.colors
 
 q1 = data["q1"]
 day0 = data["day0"]
+names = dict(zip(data["countries"]["code"], data["countries"]["country"]))
 
 
 st.title("1. Government Interventions and COVID-19 Cases")
 
 st.markdown("""
-This page investigates how COVID-19 case trajectories changed
-following the introduction of major stay-at-home requirements.
-
-Day 0 represents the first recorded date on which a country
-introduced a major stay-at-home requirement.
+This page shows how COVID-19 case trajectories changed around the first major
+stay-at-home requirement. Day 0 is the first day of a national stay-at-home
+requirement before July 2020.
 """)
 
-st.divider()
-
-
-# --------------------------------------------------
-# 1. Key indicators
-# --------------------------------------------------
+national = day0[(day0["order"] == "national") & day0["code"].isin(scope)]
 
 col1, col2 = st.columns(2)
-
-with col1:
-    st.metric(
-        "Countries included",
-        day0["CountryCode"].nunique()
-    )
-
-with col2:
-    st.metric(
-        "Observation window",
-        "30 days before / 60 days after"
-    )
-
+col1.metric("Countries with a Day 0", f"{len(national)} of {len(scope)}", border=True)
+col2.metric("Observation window", "-30 to +90 days", border=True)
 
 st.divider()
 
 
-# --------------------------------------------------
-# 2. Country selection
-# --------------------------------------------------
+# Cases around Day 0: median of the selected countries and highlighted countries
 
 st.header("COVID-19 cases around the intervention")
 
-countries = sorted(q1["CountryName"].dropna().unique())
-
-selected_countries = st.multiselect(
-    "Select countries to compare",
-    countries,
-    default=countries[:5]
+median = (
+    q1[q1["code"].isin(national["code"])]
+    .groupby("days_from_day0", as_index=False)["cases_per_100k"]
+    .median()
+    .assign(country="Median")
 )
+countries = q1[q1["code"].isin(highlighted)]
+chart_data = pd.concat([median, countries])
+chart_data = chart_data[chart_data["cases_per_100k"] >= 0.01]
 
-filtered_q1 = q1[
-    q1["CountryName"].isin(selected_countries)
-]
+regional_codes = set(day0.loc[day0["order"] == "regional only", "code"])
+dashed = [names[c] for c in highlighted if c in regional_codes]
+missing = [names[c] for c in highlighted if c not in set(day0["code"])]
 
-
-# --------------------------------------------------
-# 3. Cases evolution
-# --------------------------------------------------
-
-if not filtered_q1.empty:
-
-    fig = px.line(
-        filtered_q1,
-        x="days_from_intervention",
-        y="new_cases_smoothed_per_million",
-        color="CountryName",
-        labels={
-            "days_from_intervention": "Days from intervention",
-            "new_cases_smoothed_per_million": "New cases per million",
-            "CountryName": "Country"
-        },
-        title="COVID-19 cases before and after the intervention"
-    )
-
-    fig.add_vline(
-        x=0,
-        line_dash="dash",
-        line_color="red",
-        annotation_text="Intervention (Day 0)"
-    )
-
-    fig.update_layout(
-        hovermode="x unified",
-        xaxis_title="Days relative to intervention",
-        yaxis_title="New cases per million inhabitants"
-    )
-
-    st.plotly_chart(fig, use_container_width=True)
-
+if chart_data.empty:
+    st.warning("None of the selected countries had a stay-at-home order before July 2020.")
 else:
-    st.warning("Select at least one country to display the chart.")
+    fig = px.line(
+        chart_data,
+        x="days_from_day0",
+        y="cases_per_100k",
+        color="country",
+        color_discrete_map=colors,
+        log_y=True,
+        labels={
+            "days_from_day0": "Days relative to Day 0",
+            "cases_per_100k": "New cases per 100k (7-day average)",
+            "country": "Country"
+        }
+    )
 
+    fig.update_traces(line_width=3, selector={"name": "Median"})
+    fig.update_traces(line_dash="dash", selector=lambda trace: trace.name in dashed)
+    fig.add_vline(x=0, line_dash="dash", line_color="gray", annotation_text="Day 0")
+    fig.update_yaxes(dtick=1)
+    fig.update_layout(hovermode="x unified")
+
+    st.plotly_chart(fig, width="stretch")
+
+if dashed:
+    st.caption(f"Dashed lines: only regional stay-at-home orders, not included in the "
+               f"median ({', '.join(dashed)}).")
+if missing:
+    st.caption(f"No stay-at-home order before July 2020: {', '.join(missing)}.")
 
 st.divider()
 
 
-# --------------------------------------------------
-# 4. Intervention dates
-# --------------------------------------------------
+# Day 0 table
 
 st.header("First major intervention by country")
 
-intervention_table = day0[
-    ["CountryName", "day0"]
-].copy()
+table = day0[day0["code"].isin(scope)].sort_values("day0")
+table = table[["country", "day0", "order", "cases_on_day0"]].rename(columns={
+    "country": "Country",
+    "day0": "Day 0",
+    "order": "Stay-at-home order",
+    "cases_on_day0": "New cases per 100k on Day 0"
+})
+table["Day 0"] = table["Day 0"].dt.strftime("%Y-%m-%d")
 
-intervention_table["day0"] = (
-    intervention_table["day0"].dt.strftime("%Y-%m-%d")
-)
-
-intervention_table = intervention_table.sort_values("CountryName")
-
-st.dataframe(
-    intervention_table,
-    use_container_width=True,
-    hide_index=True
-)
-
+st.dataframe(table.round(2), width="stretch", hide_index=True)
 
 st.caption("""
 Source: Our World in Data and Oxford COVID-19 Government Response Tracker.
