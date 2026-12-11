@@ -38,7 +38,6 @@ with st.sidebar:
         countries["code"],
         format_func=names.get,
         default=["PRT", "ITA", "SWE", "POL"],
-        max_selections=6,
         key="highlighted_countries"
     )
     st.button("Refresh", icon=":material/refresh:", on_click=refresh, width="stretch")
