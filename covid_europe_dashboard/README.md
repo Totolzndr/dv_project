@@ -18,7 +18,7 @@ lists the sources and preparation steps.
 ## Sidebar
 
 - **Countries:** countries used for the medians; leave it empty for all 41.
-- **Highlight countries:** up to six countries drawn as separate lines.
+- **Highlight countries:** up to ten countries drawn as separate lines.
 - **Refresh:** reloads the data.
 
 ## Data sources

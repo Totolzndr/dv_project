@@ -38,6 +38,7 @@ with st.sidebar:
         countries["code"],
         format_func=names.get,
         default=["PRT", "ITA", "SWE", "POL"],
+        max_selections=10,  # at most 10 lines in Q1 and Q3 (the Plotly palette has 10 colours)
         key="highlighted_countries"
     )
     st.button("Refresh", icon=":material/refresh:", on_click=refresh, width="stretch")

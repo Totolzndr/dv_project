@@ -46,6 +46,11 @@ countries = q1[q1["code"].isin(highlighted)]
 chart_data = pd.concat([median, countries])
 chart_data = chart_data[chart_data["cases_per_100k"] >= 0.01]
 
+# grey background lines
+background = q1[q1["code"].isin(scope) & ~q1["code"].isin(highlighted)]
+background = background[background["cases_per_100k"] >= 0.01]
+grey = set(background["country"])
+
 regional_codes = set(day0.loc[day0["order"] == "regional only", "code"])
 dashed = [names[c] for c in highlighted if c in regional_codes]
 missing = [names[c] for c in highlighted if c not in set(day0["code"])]
@@ -54,11 +59,11 @@ if chart_data.empty:
     st.warning("None of the selected countries had a stay-at-home order before July 2020.")
 else:
     fig = px.line(
-        chart_data,
+        pd.concat([background, chart_data]),  # background first, so it is drawn behind
         x="days_from_day0",
         y="cases_per_100k",
         color="country",
-        color_discrete_map=colors,
+        color_discrete_map={**colors, **dict.fromkeys(grey, "lightgray")},
         log_y=True,
         labels={
             "days_from_day0": "Days relative to Day 0",
@@ -68,6 +73,8 @@ else:
     )
 
     fig.update_traces(line_width=3, selector={"name": "Median"})
+    fig.update_traces(line_width=1, showlegend=False, hoverinfo="skip", hovertemplate=None,
+                      selector=lambda trace: trace.name in grey)
     fig.update_traces(line_dash="dash", selector=lambda trace: trace.name in dashed)
     fig.add_vline(x=0, line_dash="dash", line_color="gray", annotation_text="Day 0")
     fig.update_yaxes(dtick=1)

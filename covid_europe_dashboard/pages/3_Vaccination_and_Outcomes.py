@@ -72,7 +72,8 @@ for i, (column, title) in enumerate(INDICATORS.items()):
         labels={"month": "Month", column: title, "country": "Country"}
     )
     fig.update_traces(line_width=3, selector={"name": "Median"})
-    fig.update_layout(legend={"orientation": "h", "y": 1.12, "title": ""})
+    # Taller chart, legend below it so it does not cover the top of the lines
+    fig.update_layout(height=550, legend={"orientation": "h", "y": -0.2, "yanchor": "top", "title": ""})
     columns[i % 2].plotly_chart(fig, width="stretch")
 
 st.divider()
